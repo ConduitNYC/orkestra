@@ -629,6 +629,35 @@ class Orchestrator:
                     fix_context += "\n(Repeated failure: previous fix attempt did not pass.)"
                 continue
 
+            if mutating and commit is None:
+                from orkestra.workspace.git import GitRepo
+
+                changed = await GitRepo(workspace.path).changed_paths(workspace.base_commit)
+                if not changed:
+                    detail = "mutating task produced no repository changes"
+                    record_task_outcome(
+                        self.store, run_id, agent, self.agent_version(agent),
+                        task.task_id, task.spec.kind.value, succeeded=False, detail=detail,
+                    )
+                    self.emit(
+                        run_id, EventKind.WARNING,
+                        f"mutating task {task.key} produced no repository changes",
+                        task_id=task.task_id,
+                    )
+                    failed_agents_snapshot = list(failed_agents)
+                    failed_agents.append(agent)
+                    fix_context = (
+                        "The previous attempt produced zero file changes. You must actually "
+                        "write or modify the required files inside this worktree."
+                    )
+                    self.store.set_task_state(
+                        task.task_id, TaskState.READY, expected=(TaskState.VERIFYING,)
+                    )
+                    if next_agent(failed_agents, assignment.primary, assignment.fallbacks) is None:
+                        failed_agents = failed_agents_snapshot
+                        fix_context += "\n(Repeated failure: previous attempt produced no changes.)"
+                    continue
+
             if mutating and commit is not None and self.config.policy.require_review:
                 self.store.set_task_state(
                     task.task_id, TaskState.REVIEWING, expected=(TaskState.VERIFYING,)
@@ -651,7 +680,7 @@ class Orchestrator:
                         return
                     fix_context = prompts.FIX.format(
                         title=task.spec.title,
-                        description=task.spec.description[:4000],
+                        description=self._bounded_description(run_id, task),
                         findings="\n".join(f"- {f}" for f in verdict.findings),
                         required="\n".join(f"- {c}" for c in verdict.required_changes),
                     )
@@ -891,7 +920,26 @@ class Orchestrator:
         if agent_name is None:
             return False
         cfg = self.config.agents.get(agent_name)
-        return bool(cfg and (cfg.run_commands or cfg.autonomy == "unsafe-full"))
+        if cfg is None:
+            return False
+        if cfg.run_commands or cfg.autonomy == "unsafe-full":
+            return True
+        adapter = self.adapters.get(agent_name)
+        explicitly_disabled = "run_commands" in cfg.model_fields_set and cfg.run_commands is False
+        return not explicitly_disabled and (
+            cfg.adapter == "codex-cli" or getattr(adapter, "adapter_id", None) == "codex-cli"
+        )
+
+    def _bounded_description(self, run_id: str, task: TaskRow, limit: int = 24000) -> str:
+        desc = task.spec.description
+        if len(desc) <= limit:
+            return desc
+        self.emit(
+            run_id, EventKind.WARNING,
+            f"task {task.key} description truncated from {len(desc)} to {limit} characters",
+            task_id=task.task_id,
+        )
+        return desc[:limit] + f"\n\n[TRUNCATED: original description was {len(desc)} chars; showing first {limit} chars]"
 
     def _render_brief(
         self, task: TaskRow, fix_context: str, *, agent_name: str | None = None
@@ -1200,7 +1248,7 @@ class Orchestrator:
                 kind=TaskKind.REVIEW,
                 instructions=prompts.REVIEW.format(
                     title=task.spec.title,
-                    description=task.spec.description[:4000],
+                    description=self._bounded_description(run_id, task),
                     changed="\n".join(changed[:200]) or "(none)",
                     diffstat=diffstat[:2000] or "(empty)",
                 ),

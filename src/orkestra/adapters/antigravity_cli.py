@@ -41,6 +41,19 @@ class AntigravityParser(StreamParser):
         self.final: dict[str, Any] | None = None
         self.plain_lines: list[str] = []
         self.stderr_tail: list[str] = []
+        self.tool_activity: bool = False
+        self.streamed_chunks: list[str] = []
+
+    @staticmethod
+    def _has_permission_error(text: str) -> bool:
+        lower = text.lower()
+        return any(
+            marker in lower
+            for marker in (
+                "permission denied", "requires permission", "permission to run",
+                "don't have permission", "do not have permission",
+            )
+        )
 
     def feed_line(self, line: str, *, is_stderr: bool) -> Iterable[AgentEvent]:
         if is_stderr:
@@ -69,9 +82,13 @@ class AntigravityParser(StreamParser):
         elif event == "step_update":
             step = obj.get("step_update") or {}
             step_type = step.get("step_type")
-            if step_type == "agent_response" and step.get("text_delta"):
-                yield AgentEvent(kind=EventKind.TEXT, text=str(step["text_delta"])[:4000])
+            if step_type == "agent_response":
+                if step.get("text_delta"):
+                    chunk = str(step["text_delta"])
+                    self.streamed_chunks.append(chunk)
+                    yield AgentEvent(kind=EventKind.TEXT, text=chunk[:4000])
             elif step_type not in (None, "user_input", "checkpoint", "unknown"):
+                self.tool_activity = True
                 yield AgentEvent(kind=EventKind.TOOL, text=str(step_type))
         elif event == "result":
             self.final = obj.get("result") or {}
@@ -87,22 +104,36 @@ class AntigravityParser(StreamParser):
             conversation_id = str(self.final.get("conversation_id") or self.conversation_id)
             status = str(self.final.get("status") or "")
             text = str(self.final.get("response") or "")
+            effective_text = text if text.strip() else "".join(self.streamed_chunks).strip()
             ok = status.upper() == "SUCCESS" and (exit_code in (0, None))
-            structured = extract_json_object(text) if self.expect_structured else None
+            if not ok and self._has_permission_error(stderr + "\n" + effective_text):
+                return AgentResult(
+                    status=ResultStatus.ERROR, error_kind=ErrorKind.POLICY,
+                    error_detail="headless permission denial; configure autonomy=\"unsafe-full\" "
+                    "if this command is intended to run without approval",
+                    final_text=effective_text, exit_code=exit_code, duration_s=duration_s,
+                )
+            structured = extract_json_object(effective_text) if self.expect_structured else None
             if ok and self.expect_structured and structured is None:
                 return AgentResult(
                     status=ResultStatus.ERROR,
                     error_kind=ErrorKind.INVALID_OUTPUT,
                     error_detail="expected JSON in response, none found",
-                    final_text=text,
+                    final_text=effective_text,
                     exit_code=exit_code,
                     duration_s=duration_s,
+                )
+            if ok and not effective_text and not self.tool_activity:
+                return AgentResult(
+                    status=ResultStatus.ERROR, error_kind=ErrorKind.INVALID_OUTPUT,
+                    error_detail="antigravity-cli returned an empty response with no tool activity",
+                    final_text=effective_text, exit_code=exit_code, duration_s=duration_s,
                 )
             return AgentResult(
                 status=ResultStatus.OK if ok else ResultStatus.ERROR,
                 error_kind=ErrorKind.NONE if ok else ErrorKind.UNKNOWN,
                 error_detail="" if ok else f"status={status}",
-                final_text=text,
+                final_text=effective_text,
                 structured=structured,
                 session=(
                     SessionRef(session_id=conversation_id, cwd=cwd) if conversation_id else None
@@ -132,7 +163,9 @@ class AntigravityParser(StreamParser):
                 exit_code=exit_code,
                 duration_s=duration_s,
             )
-        if "auth" in lower or "sign in" in lower or "log in" in lower:
+        if self._has_permission_error(stderr + "\n" + text):
+            kind = ErrorKind.POLICY
+        elif "auth" in lower or "sign in" in lower or "log in" in lower:
             kind = ErrorKind.AUTH
         elif "rate limit" in lower or "quota" in lower:
             kind = ErrorKind.RATE_LIMIT
