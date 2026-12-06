@@ -34,12 +34,12 @@ def heuristic_analysis(spec_text: str) -> DirectorAnalysis:
     )
 
 
-def _assign(kind: TaskKind, agents: list[str], matrix: CapabilityMatrix, offset: int) -> Assignment:
+def _assign(kind: TaskKind, agents: list[str], matrix: CapabilityMatrix, offset: int, preferred_primary: str | None = None) -> Assignment:
     capability = TASK_CAPABILITY.get(kind.value, "implementation")
     ranked = rank_agents(matrix, capability, agents)
     # Rotate by offset so work spreads across agents instead of piling on
     # the single top-ranked one.
-    primary = ranked[offset % len(ranked)]
+    primary = preferred_primary if preferred_primary in agents else ranked[offset % len(ranked)]
     reviewer_capability = "bug_detection"
     reviewer_ranked = [a for a in rank_agents(matrix, reviewer_capability, agents) if a != primary]
     reviewer = reviewer_ranked[0]
@@ -47,7 +47,7 @@ def _assign(kind: TaskKind, agents: list[str], matrix: CapabilityMatrix, offset:
     return Assignment(
         primary=primary,
         reviewers=[reviewer],
-        fallbacks=fallbacks or [reviewer],
+        fallbacks=[] if preferred_primary in agents else (fallbacks or [reviewer]),
         rationale=(
             f"heuristic: ranked by evidenced {capability!r} scores, "
             "rotated for load-spread, independent reviewer enforced"
@@ -60,6 +60,7 @@ def heuristic_plan(
     agents: list[str],
     matrix: CapabilityMatrix,
     verify_commands: list[str],
+    preferred_primary: str | None = None,
 ) -> DirectorPlan:
     """Conservative linear plan: implement → test → document."""
     if len(agents) < 2:
@@ -78,7 +79,7 @@ def heuristic_plan(
                 depends_on=[],
                 acceptance=verify_commands,
             ),
-            assignment=_assign(TaskKind.IMPLEMENT, agents, matrix, 0),
+            assignment=_assign(TaskKind.IMPLEMENT, agents, matrix, 0, preferred_primary),
         ),
         PlannedTask(
             task=TaskSpec(
@@ -92,7 +93,7 @@ def heuristic_plan(
                 depends_on=["implement"],
                 acceptance=verify_commands,
             ),
-            assignment=_assign(TaskKind.TEST, agents, matrix, 1),
+            assignment=_assign(TaskKind.TEST, agents, matrix, 1, preferred_primary),
         ),
         PlannedTask(
             task=TaskSpec(
@@ -106,7 +107,7 @@ def heuristic_plan(
                 depends_on=["implement"],
                 acceptance=[],
             ),
-            assignment=_assign(TaskKind.DOCUMENT, agents, matrix, 2),
+            assignment=_assign(TaskKind.DOCUMENT, agents, matrix, 2, preferred_primary),
         ),
     ]
     return DirectorPlan(tasks=tasks, notes="heuristic fallback plan")

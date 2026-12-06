@@ -109,7 +109,30 @@ async def _prepare(
     # 4. Plan, challenge, revise, validate.
     orch.store.set_run_state(run_id, RunState.PLANNING, expected=(RunState.PROBING,))
     agent_names = list(config.enabled_agents.keys())
+    family = config.policy.primary_agent
+    matches = [n for n, a in config.enabled_agents.items() if n == family or a.adapter.startswith(family)]
+    explicit = False
+    try:
+        import tomllib
+        explicit = "primary_agent" in tomllib.loads((orch.root / ".orkestra/config.toml").read_text()).get("policy", {})
+    except Exception:
+        pass
+    real_families = any(a.adapter.startswith(("codex", "claude", "antigravity")) for a in config.enabled_agents.values())
+    if not matches and (explicit or real_families):
+        raise ValueError(f"no enabled agent matches primary family {family!r}")
+    preferred_primary = matches[0] if matches else None
     plan = await director.plan(spec_text, analysis, matrix, agent_names, config.verify.commands)
+    if preferred_primary:
+        for planned in plan.tasks:
+            reviewers = [n for n in planned.assignment.reviewers if n != preferred_primary]
+            reviewers += [n for n in agent_names if n != preferred_primary and n not in reviewers]
+            if not reviewers:
+                raise ValueError("primary mode requires an independent reviewer")
+            planned.assignment = planned.assignment.model_copy(update={"primary": preferred_primary, "reviewers": reviewers[:1], "fallbacks": []})
+        orch.store.update_run_payload(run_id, primary_enforced=True)
+    else:
+        # Legacy fake-only configs without explicit primary_agent stay unenforced.
+        orch.store.update_run_payload(run_id, primary_enforced=False)
     director.validate_plan(plan, agent_names)
 
     # Scale the cross-challenge to the plan: a one- or two-task plan does

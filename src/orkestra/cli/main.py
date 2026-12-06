@@ -36,6 +36,39 @@ console = Console()
 err_console = Console(stderr=True)
 
 
+@app.command()
+def primary(target: Annotated[str, typer.Argument()] = "status") -> None:
+    """Show or set the preferred primary agent family."""
+    import tomlkit
+    from orkestra.app import find_project_root
+    from orkestra.schemas.config import load_config
+    from orkestra.schemas.common import RunState
+
+    if target not in {"status", "codex", "claude", "antigravity"}:
+        _fail(f"invalid primary target {target!r}")
+    root = find_project_root(None)
+    path = root / CONFIG_RELPATH
+    config = load_config(path)
+    if target == "status":
+        family = config.policy.primary_agent
+        matching = [n for n, a in config.enabled_agents.items() if n == family or a.adapter.startswith(family)]
+        reviewers = [n for n in config.enabled_agents if n not in matching]
+        status_app = build_app(offline=True)
+        latest = status_app.store.latest_run()
+        active = latest is not None and latest.state not in {RunState.COMPLETE, RunState.FAILED, RunState.CANCELLED}
+        status_app.close()
+        console.print(f"primary: {family}; matching: {', '.join(matching) or 'none'}; independent reviewers: {', '.join(reviewers) or 'none'}; active runs: {'yes' if active else 'no'}")
+        return
+    matching = [n for n, a in config.enabled_agents.items() if n == target or a.adapter.startswith(target)]
+    if not matching:
+        _fail(f"no enabled agent matches {target!r}")
+    doc = tomlkit.parse(path.read_text(encoding="utf-8"))
+    policy = doc.setdefault("policy", tomlkit.table())
+    policy["primary_agent"] = target
+    path.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    console.print(f"primary set to {target} for future runs ({', '.join(matching)})")
+
+
 def _version_callback(value: bool) -> None:
     if value:
         console.print(f"orkestra {orkestra.__version__}")

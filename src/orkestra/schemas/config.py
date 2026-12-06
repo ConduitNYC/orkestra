@@ -94,6 +94,7 @@ class PolicyConfig(BaseModel):
         default_factory=lambda: [".git", ".orkestra", ".github/workflows"]
     )
     sandbox: Literal["none", "docker"] = "none"
+    primary_agent: Literal["codex", "claude", "antigravity"] = "codex"
 
 
 class VerifyConfig(BaseModel):

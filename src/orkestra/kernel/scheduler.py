@@ -375,6 +375,10 @@ class Orchestrator:
 
     def _block_task(self, run_id: str, task_id: str, reason: str) -> None:
         task = self.store.get_task(task_id)
+        if task.assignment is not None:
+            attempts = self.store.attempts_for_task(task_id)
+            last_exec = next((a.agent for a in reversed(attempts) if a.role != "reviewer"), None)
+            self._record_task_evidence(run_id, task, task.assignment.primary, last_exec, None)
         self.emit(run_id, EventKind.ERROR, f"task {task.key} blocked: {reason}", task_id=task_id)
         self._open_decision(
             run_id,
@@ -426,6 +430,16 @@ class Orchestrator:
         if assignment is None:
             self._block_task(run_id, task_id, "task has no assignment")
             return
+        run_payload = self.store.get_run(run_id).payload
+        if run_payload.get("primary_enforced"):
+            if assignment.primary not in self.adapters:
+                self._block_task(run_id, task_id, f"enforced primary {assignment.primary!r} is unavailable")
+                return
+            inventory = run_payload.get("agents", {})
+            avail = inventory.get(assignment.primary, {}).get("available") if isinstance(inventory, dict) else None
+            if avail not in (True, "True", "true"):
+                self._block_task(run_id, task_id, f"enforced primary {assignment.primary!r} is unavailable or unknown")
+                return
         decision = self.policy.check_assignment(assignment)
         if not decision.allowed:
             self._block_task(run_id, task_id, "; ".join(decision.violations))
@@ -485,6 +499,9 @@ class Orchestrator:
                 msg = "quota tracker missing; _run_task outside execute()"
                 raise RuntimeError(msg)
             agent, wait_s = quota.pick(failed_agents, assignment.primary, assignment.fallbacks)
+            if run_payload.get("primary_enforced") and not quota.eligible(assignment.primary):
+                self._block_task(run_id, task_id, f"enforced primary {assignment.primary!r} is not quota eligible")
+                return
             if not budget.allowed or agent is None:
                 await self._exhausted(
                     run_id,
@@ -1257,15 +1274,19 @@ class Orchestrator:
         # Assigned reviewers first; if the implementer changed via fallback and
         # collides with every assigned reviewer, substitute any other enabled
         # agent - review independence is preserved, review coverage is kept.
+        enforced = self.store.get_run(run_id).payload.get("primary_enforced") is True
         candidates = list(assignment.reviewers)
         candidates += [
             name for name in self.adapters if name not in candidates and name != implementer
         ]
+        candidates = [r for r in candidates if r != implementer and (not enforced or r != assignment.primary)]
         # Two bounded rounds: transient reviewer flakiness (empty responses,
         # malformed JSON) gets one more chance before escalating to a human.
         attempts_plan = [*candidates, *candidates]
         for reviewer in attempts_plan:
             pairing = self.policy.check_reviewer(implementer, reviewer)
+            if reviewer == implementer or (enforced and reviewer == assignment.primary):
+                continue
             if not pairing.allowed:
                 self.emit(
                     run_id,
@@ -1338,8 +1359,15 @@ class Orchestrator:
                 task_id=task.task_id,
                 data={"findings": verdict.findings[:20]},
             )
+            self._record_task_evidence(run_id, task, assignment.primary, implementer, reviewer)
             return verdict
         return None
+
+    def _record_task_evidence(self, run_id: str, task: TaskRow, primary: str, implementer: str | None, reviewer: str | None) -> None:
+        evidence = self.store.get_run(run_id).payload.get("task_evidence", {})
+        evidence[task.key] = {"effective_primary": primary, "actual_executing_agent": implementer, "actual_reviewing_agent": reviewer}
+        self.store.update_run_payload(run_id, task_evidence=evidence)
+        self.emit(run_id, EventKind.TEXT, f"task evidence: {task.key}", task_id=task.task_id, data=evidence[task.key])
 
     async def _exhausted(
         self,
