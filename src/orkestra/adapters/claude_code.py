@@ -124,10 +124,9 @@ class ClaudeParser(StreamParser):
         if self.final is not None:
             usage_raw = self.final.get("usage") or {}
             usage = Usage(
-                input_tokens=int(usage_raw.get("input_tokens") or 0),
-                output_tokens=int(usage_raw.get("output_tokens") or 0),
-                cached_input_tokens=int(usage_raw.get("cache_read_input_tokens") or 0)
-                + int(usage_raw.get("cache_creation_input_tokens") or 0),
+                input_tokens=int(usage_raw["input_tokens"]) if usage_raw.get("input_tokens") is not None else None,
+                output_tokens=int(usage_raw["output_tokens"]) if usage_raw.get("output_tokens") is not None else None,
+                cached_input_tokens=(int(usage_raw["cache_read_input_tokens"]) + int(usage_raw["cache_creation_input_tokens"])) if usage_raw.get("cache_read_input_tokens") is not None and usage_raw.get("cache_creation_input_tokens") is not None else None,
                 total_cost_usd=self.final.get("total_cost_usd"),
             )
             session_id = str(self.final.get("session_id") or "")

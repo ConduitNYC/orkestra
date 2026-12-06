@@ -35,7 +35,7 @@ class CodexParser(StreamParser):
         self.expect_structured = expect_structured
         self.thread_id = ""
         self.final_text = ""
-        self.usage = Usage()
+        self.usage: Usage | None = None
         self.error_text = ""
         self.stderr_tail: list[str] = []
 
@@ -71,13 +71,12 @@ class CodexParser(StreamParser):
                 yield AgentEvent(kind=EventKind.THINKING, text=str(item.get("text", ""))[:1000])
         elif kind == "turn.completed":
             usage_raw: dict[str, Any] = obj.get("usage") or {}
-            self.usage = self.usage.merged(
-                Usage(
-                    input_tokens=int(usage_raw.get("input_tokens") or 0),
-                    output_tokens=int(usage_raw.get("output_tokens") or 0),
-                    cached_input_tokens=int(usage_raw.get("cached_input_tokens") or 0),
-                )
+            usage = Usage(
+                input_tokens=int(usage_raw["input_tokens"]) if usage_raw.get("input_tokens") is not None else None,
+                output_tokens=int(usage_raw["output_tokens"]) if usage_raw.get("output_tokens") is not None else None,
+                cached_input_tokens=int(usage_raw["cached_input_tokens"]) if usage_raw.get("cached_input_tokens") is not None else None,
             )
+            self.usage = self.usage.merged(usage) if self.usage is not None else usage
             yield AgentEvent(kind=EventKind.USAGE, data=dict(usage_raw))
         elif kind == "error":
             self.error_text = str(obj.get("message") or obj)[:2000]
@@ -106,7 +105,7 @@ class CodexParser(StreamParser):
                 session=(
                     SessionRef(session_id=self.thread_id, cwd=cwd) if self.thread_id else None
                 ),
-                usage=self.usage,
+                usage=self.usage or Usage(),
                 exit_code=exit_code,
                 duration_s=duration_s,
             )
@@ -123,7 +122,7 @@ class CodexParser(StreamParser):
             error_kind=kind,
             error_detail=(self.error_text or stderr or f"exit {exit_code}")[:2000],
             final_text=self.final_text,
-            usage=self.usage,
+            usage=self.usage or Usage(),
             exit_code=exit_code,
             duration_s=duration_s,
         )

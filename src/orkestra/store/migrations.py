@@ -179,4 +179,21 @@ MIGRATIONS: list[str] = [
         created_at TEXT NOT NULL
     );
     """,
+    # Add nullable provider accounting and transcript evidence metadata. Historical
+    # counters remain intact but are explicitly classified as legacy_unknown.
+    """
+    ALTER TABLE usage_log RENAME TO usage_log_legacy;
+    CREATE TABLE usage_log (
+        entry_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL, agent TEXT NOT NULL, attempt_id TEXT,
+        input_tokens INTEGER, cached_input_tokens INTEGER, output_tokens INTEGER,
+        total_cost_usd REAL, usage_status TEXT NOT NULL DEFAULT 'unknown',
+        created_at TEXT NOT NULL
+    );
+    INSERT INTO usage_log (entry_id, run_id, agent, attempt_id, input_tokens, cached_input_tokens, output_tokens, total_cost_usd, usage_status, created_at)
+      SELECT entry_id, run_id, agent, attempt_id, input_tokens, cached_input_tokens, output_tokens, total_cost_usd, 'legacy_unknown', created_at FROM usage_log_legacy;
+    DROP TABLE usage_log_legacy;
+    ALTER TABLE attempts ADD COLUMN transcript_path TEXT;
+    ALTER TABLE attempts ADD COLUMN transcript_status TEXT NOT NULL DEFAULT 'unavailable';
+    """,
 ]

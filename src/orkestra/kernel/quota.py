@@ -40,18 +40,21 @@ class QuotaTracker:
 
     # ------------------------------------------------------------ budgets
 
-    def tokens_used(self, agent: str) -> int:
+    def tokens_used(self, agent: str) -> int | None:
         rows = self.store.usage_summary(self.run_id)
         for row in rows:
             if row["agent"] == agent:
-                return int(row["input_tokens"] or 0) + int(row["output_tokens"] or 0)
+                if row["input_tokens"] is None or row["output_tokens"] is None:
+                    return None
+                return int(row["input_tokens"]) + int(row["output_tokens"])
         return 0
 
     def budget_exhausted(self, agent: str) -> bool:
         agent_config = self.config.agents.get(agent)
         if agent_config is None or agent_config.token_budget is None:
             return False
-        return self.tokens_used(agent) >= agent_config.token_budget
+        used = self.tokens_used(agent)
+        return used is None or used >= agent_config.token_budget
 
     # ---------------------------------------------------------- cooldowns
 

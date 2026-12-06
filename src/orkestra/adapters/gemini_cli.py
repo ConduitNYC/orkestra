@@ -96,8 +96,8 @@ class GeminiParser(StreamParser):
                 tokens = stats.get("tokens") or stats
                 if isinstance(tokens, dict):
                     usage = Usage(
-                        input_tokens=int(tokens.get("input") or tokens.get("input_tokens") or 0),
-                        output_tokens=int(tokens.get("output") or tokens.get("output_tokens") or 0),
+                        input_tokens=int(tokens.get("input", tokens.get("input_tokens"))) if tokens.get("input", tokens.get("input_tokens")) is not None else None,
+                        output_tokens=int(tokens.get("output", tokens.get("output_tokens"))) if tokens.get("output", tokens.get("output_tokens")) is not None else None,
                     )
         if not text:
             text = "\n".join(self.text_parts).strip()

@@ -58,23 +58,23 @@ class AgentEvent(BaseModel):
 
 
 class Usage(BaseModel):
-    """Token/cost usage metadata (all fields optional-by-zero)."""
+    """Token/cost usage metadata; missing provider measurements remain unknown (None)."""
 
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cached_input_tokens: int = 0
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_input_tokens: int | None = None
     total_cost_usd: float | None = None
 
     def merged(self, other: Usage) -> Usage:
-        cost: float | None
-        if self.total_cost_usd is None and other.total_cost_usd is None:
-            cost = None
-        else:
-            cost = (self.total_cost_usd or 0.0) + (other.total_cost_usd or 0.0)
+        cost = (
+            self.total_cost_usd + other.total_cost_usd
+            if self.total_cost_usd is not None and other.total_cost_usd is not None
+            else None
+        )
         return Usage(
-            input_tokens=self.input_tokens + other.input_tokens,
-            output_tokens=self.output_tokens + other.output_tokens,
-            cached_input_tokens=self.cached_input_tokens + other.cached_input_tokens,
+            input_tokens=(self.input_tokens + other.input_tokens) if self.input_tokens is not None and other.input_tokens is not None else None,
+            output_tokens=(self.output_tokens + other.output_tokens) if self.output_tokens is not None and other.output_tokens is not None else None,
+            cached_input_tokens=(self.cached_input_tokens + other.cached_input_tokens) if self.cached_input_tokens is not None and other.cached_input_tokens is not None else None,
             total_cost_usd=cost,
         )
 
@@ -106,6 +106,8 @@ class AgentResult(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     exit_code: int | None = None
     duration_s: float = 0.0
+    transcript_path: str | None = None
+    transcript_status: str = "unavailable"
 
     @property
     def ok(self) -> bool:

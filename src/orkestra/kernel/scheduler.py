@@ -53,6 +53,21 @@ if TYPE_CHECKING:
     from orkestra.store.repo import TaskRow
     from orkestra.workspace import WorkspaceManager
 
+def validate_review_result(result: AgentResult) -> AgentResult:
+    """Reject successful CLI responses that do not contain a valid verdict."""
+    if not result.ok:
+        return result
+    from orkestra.adapters.jsonl import extract_json_object
+    payload = result.structured or extract_json_object(result.final_text)
+    try:
+        if payload is None:
+            raise ValueError("missing review verdict")
+        ReviewVerdict.model_validate(payload)
+    except Exception as exc:
+        return result.model_copy(update={"status": ResultStatus.ERROR, "error_kind": ErrorKind.INVALID_OUTPUT, "error_detail": f"invalid review verdict: {exc}"})
+    return result
+
+
 MUTATING_KINDS = frozenset(
     {TaskKind.IMPLEMENT, TaskKind.TEST, TaskKind.DEBUG, TaskKind.DOCUMENT, TaskKind.INTEGRATE}
 )
@@ -495,7 +510,6 @@ class Orchestrator:
             result, attempt_id = await self._attempt(
                 run_id, task, agent, workspace, fix_context, resume_session_id=resume_id
             )
-            self.store.add_usage(run_id, agent, attempt_id, result.usage)
             if (
                 result.ok
                 and result.session is not None
@@ -858,6 +872,7 @@ class Orchestrator:
             cwd=str(workspace.path),
             timeout_s=min(agent_config.timeout_s, self.config.policy.task_timeout_s),
             resume_session_id=resume_session_id,
+            json_schema=ReviewVerdict.model_json_schema() if task.spec.kind is TaskKind.REVIEW else None,
         )
         cancel_flag = asyncio.Event()
         self._cancel_flags[attempt_id] = cancel_flag
@@ -882,6 +897,8 @@ class Orchestrator:
             )
         finally:
             self._cancel_flags.pop(attempt_id, None)
+        if task.spec.kind is TaskKind.REVIEW:
+            result = validate_review_result(result)
         return result, attempt_id
 
     async def _invoke(
@@ -914,7 +931,15 @@ class Orchestrator:
                 event = event.model_copy(update={"data": {**event.data, "agent": agent_name}})
             base_cb(event)
 
-        return await run_invocation(spec, adapter.make_parser(brief), tagged, cancel_flag)
+        if getattr(adapter, "adapter_id", "") == "claude-code":
+            transcript = self.store.db.path.parent / "transcripts" / run_id / f"{attempt_id}.jsonl"
+            spec = spec.__class__(**{**spec.__dict__, "transcript_path": str(transcript)})
+        result = await run_invocation(spec, adapter.make_parser(brief), tagged, cancel_flag)
+        # Account immediately after the provider process completes, before any caller-side
+        # response validation or orchestration policy can raise.
+        if result.exit_code is not None:
+            self.store.add_usage(run_id, agent_name or adapter.adapter_id, attempt_id, result.usage)
+        return result
 
     def _agent_can_run_commands(self, agent_name: str | None) -> bool:
         if agent_name is None:
@@ -1270,7 +1295,6 @@ class Orchestrator:
                 )
             finally:
                 self._cancel_flags.pop(attempt_id, None)
-            self.store.add_usage(run_id, reviewer, attempt_id, result.usage)
             if not result.ok:
                 self.store.finish_attempt(attempt_id, AttemptState.FAILED, result)
                 continue

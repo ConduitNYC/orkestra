@@ -93,10 +93,10 @@ def _usage_total(rows: list[dict[str, Any]]) -> dict[str, Any]:
     costs = [r["total_cost_usd"] for r in rows if r.get("total_cost_usd") is not None]
     return {
         "calls": sum(r["calls"] for r in rows),
-        "input_tokens": sum(r["input_tokens"] or 0 for r in rows),
-        "cached_input_tokens": sum(r.get("cached_input_tokens") or 0 for r in rows),
-        "output_tokens": sum(r["output_tokens"] or 0 for r in rows),
-        "total_cost_usd": round(sum(costs), 4) if costs else None,
+        "input_tokens": sum(r["input_tokens"] for r in rows) if all(r.get("input_tokens") is not None for r in rows) else None,
+        "cached_input_tokens": sum(r["cached_input_tokens"] for r in rows) if all(r.get("cached_input_tokens") is not None for r in rows) else None,
+        "output_tokens": sum(r["output_tokens"] for r in rows) if all(r.get("output_tokens") is not None for r in rows) else None,
+        "total_cost_usd": round(sum(costs), 4) if costs and len(costs) == len(rows) else None,
         "agents_reporting_cost": len(costs),
         "agents_total": len(rows),
     }
@@ -216,31 +216,25 @@ def render_markdown(report: dict[str, Any]) -> str:
             "| Agent | Calls | Input tokens | Cached input | Output tokens | Cost (USD) |",
             "|---|---|---|---|---|---|",
         ]
-        totals = {"calls": 0, "input": 0, "cached": 0, "output": 0, "cost": 0.0}
-        any_cost = False
-        for row in report["usage"]:
+        rows = report["usage"]
+        totals = _usage_total(rows)
+        for row in rows:
             cost = row.get("total_cost_usd")
-            cached = row.get("cached_input_tokens") or 0
+            cells = [row.get("input_tokens"), row.get("cached_input_tokens"), row.get("output_tokens")]
+            rendered = ["unknown" if value is None else str(value) for value in cells]
             lines.append(
-                f"| {row['agent']} | {row['calls']} | {row['input_tokens']} "
-                f"| {cached} | {row['output_tokens']} "
+                f"| {row['agent']} | {row['calls']} | {rendered[0]} "
+                f"| {rendered[1]} | {rendered[2]} "
                 f"| {f'{cost:.4f}' if cost is not None else '-'} |"
             )
-            totals["calls"] += row["calls"]
-            totals["input"] += row["input_tokens"] or 0
-            totals["cached"] += cached
-            totals["output"] += row["output_tokens"] or 0
-            if cost is not None:
-                totals["cost"] += round(cost, 4)
-                any_cost = True
+        total_cells = [totals["input_tokens"], totals["cached_input_tokens"], totals["output_tokens"]]
+        rendered_totals = ["unknown" if value is None else str(value) for value in total_cells]
+        total_cost = totals["total_cost_usd"]
         lines.append(
-            f"| **total** | {totals['calls']} | {totals['input']} | {totals['cached']} "
-            f"| {totals['output']} | "
-            f"{f'{totals["cost"]:.4f}' if any_cost else '-'} |"
+            f"| **total** | {totals['calls']} | {rendered_totals[0]} | {rendered_totals[1]} "
+            f"| {rendered_totals[2]} | {f'{total_cost:.4f}' if total_cost is not None else '-'} |"
         )
-        if not any_cost or len([r for r in report["usage"] if r.get("total_cost_usd")]) < len(
-            report["usage"]
-        ):
+        if totals["agents_reporting_cost"] < totals["agents_total"]:
             lines.append("")
             lines.append(
                 "_Cost covers only agents that report it; token columns cover "

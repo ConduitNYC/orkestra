@@ -44,6 +44,7 @@ class InvocationSpec:
     env_extra: dict[str, str] = field(default_factory=dict)
     stdin_data: bytes | None = None
     timeout_s: int = 1800
+    transcript_path: str | None = None
 
 
 class StreamParser(ABC):

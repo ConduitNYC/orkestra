@@ -60,6 +60,8 @@ class AttemptRow:
     state: AttemptState
     workspace: str
     result: AgentResult | None
+    transcript_path: str | None = None
+    transcript_status: str = "unavailable"
 
 
 @dataclass(frozen=True)
@@ -341,8 +343,8 @@ class Store:
             if AttemptState(row["state"]) not in (AttemptState.RUNNING,):
                 return  # already terminal - idempotent
             conn.execute(
-                "UPDATE attempts SET state = ?, finished_at = ?, result = ? WHERE attempt_id = ?",
-                (state.value, _now(), result.model_dump_json() if result else None, attempt_id),
+                "UPDATE attempts SET state = ?, finished_at = ?, result = ?, transcript_path = ?, transcript_status = ? WHERE attempt_id = ?",
+                (state.value, _now(), result.model_dump_json() if result else None, result.transcript_path if result else None, result.transcript_status if result else "unavailable", attempt_id),
             )
 
     def _attempt_from_row(self, row: Any) -> AttemptRow:
@@ -355,6 +357,8 @@ class Store:
             state=AttemptState(row["state"]),
             workspace=row["workspace"],
             result=AgentResult.model_validate_json(row["result"]) if row["result"] else None,
+            transcript_path=row["transcript_path"] if "transcript_path" in row.keys() else None,
+            transcript_status=row["transcript_status"] if "transcript_status" in row.keys() else "unavailable",
         )
 
     def attempts_for_task(self, task_id: str) -> list[AttemptRow]:
@@ -734,8 +738,8 @@ class Store:
         with self.db.tx() as conn:
             conn.execute(
                 "INSERT INTO usage_log (run_id, agent, attempt_id, input_tokens,"
-                " cached_input_tokens, output_tokens, total_cost_usd, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                " cached_input_tokens, output_tokens, total_cost_usd, usage_status, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     agent,
@@ -744,16 +748,19 @@ class Store:
                     usage.cached_input_tokens,
                     usage.output_tokens,
                     usage.total_cost_usd,
+                    "known" if all(value is not None for value in (usage.input_tokens, usage.output_tokens, usage.cached_input_tokens)) else "partial" if any(value is not None for value in (usage.input_tokens, usage.output_tokens, usage.cached_input_tokens)) else "unknown",
                     _now(),
                 ),
             )
 
     def usage_summary(self, run_id: str) -> list[dict[str, Any]]:
         rows = self.db.query(
-            "SELECT agent, SUM(input_tokens) AS input_tokens,"
-            " SUM(cached_input_tokens) AS cached_input_tokens,"
-            " SUM(output_tokens) AS output_tokens, SUM(total_cost_usd) AS total_cost_usd,"
-            " COUNT(*) AS calls FROM usage_log WHERE run_id = ? GROUP BY agent",
+            "SELECT agent, CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(input_tokens)=COUNT(*) THEN SUM(input_tokens) END AS input_tokens,"
+            " CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(cached_input_tokens)=COUNT(*) THEN SUM(cached_input_tokens) END AS cached_input_tokens,"
+            " CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(output_tokens)=COUNT(*) THEN SUM(output_tokens) END AS output_tokens,"
+            " CASE WHEN COUNT(total_cost_usd)=COUNT(*) THEN SUM(total_cost_usd) END AS total_cost_usd,"
+            " COUNT(*) AS calls, SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END) AS unknown_calls,"
+            " SUM(CASE WHEN usage_status = 'partial' THEN 1 ELSE 0 END) AS partial_calls FROM usage_log WHERE run_id = ? GROUP BY agent",
             (run_id,),
         )
         return [dict(r) for r in rows]

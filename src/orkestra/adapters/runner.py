@@ -8,7 +8,9 @@ result even when the CLI produces garbage.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import json
 import os
 import signal
 import time
@@ -40,6 +42,8 @@ async def _pump(
     on_event: EventCallback,
     *,
     is_stderr: bool,
+    transcript_fd: int | None = None,
+    transcript_errors: list[str] | None = None,
 ) -> None:
     while True:
         try:
@@ -55,6 +59,18 @@ async def _pump(
             continue
         if not line_bytes:
             return
+        if transcript_fd is not None:
+            record = json.dumps({"stream": "stderr" if is_stderr else "stdout", "raw_b64": base64.b64encode(line_bytes).decode("ascii")}, separators=(",", ":")).encode() + b"\n"
+            try:
+                view = memoryview(record)
+                while view:
+                    written = os.write(transcript_fd, view)
+                    if written <= 0:
+                        raise OSError("transcript write made no progress")
+                    view = view[written:]
+            except OSError as exc:
+                if transcript_errors is not None:
+                    transcript_errors.append(str(exc))
         line = line_bytes.decode("utf-8", errors="replace").rstrip("\n")
         for event in parser.feed_line(line, is_stderr=is_stderr):
             on_event(event)
@@ -82,6 +98,17 @@ async def run_invocation(
 ) -> AgentResult:
     """Run one adapter invocation to completion, timeout, or cancellation."""
     start = time.monotonic()
+    transcript_fd: int | None = None
+    if spec.transcript_path:
+        transcript = Path(spec.transcript_path)
+        try:
+            transcript.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if transcript.is_symlink() or any(parent.is_symlink() for parent in transcript.parents):
+                raise OSError("transcript path contains a symbolic link")
+            os.chmod(transcript.parent, 0o700)
+            transcript_fd = os.open(transcript, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as exc:
+            return AgentResult(status=ResultStatus.ERROR, error_kind=ErrorKind.INVALID_OUTPUT, error_detail=f"secure transcript capture unavailable: {exc}", transcript_path=str(transcript), transcript_status="failed")
     try:
         proc = await asyncio.create_subprocess_exec(
             *spec.argv,
@@ -94,12 +121,16 @@ async def run_invocation(
             limit=_MAX_LINE_BYTES,
         )
     except FileNotFoundError:
+        if transcript_fd is not None:
+            os.close(transcript_fd)
         return AgentResult(
             status=ResultStatus.ERROR,
             error_kind=ErrorKind.UNAVAILABLE,
             error_detail=f"executable not found: {spec.argv[0]!r}",
         )
     except OSError as exc:
+        if transcript_fd is not None:
+            os.close(transcript_fd)
         return AgentResult(
             status=ResultStatus.ERROR,
             error_kind=ErrorKind.CRASH,
@@ -117,9 +148,10 @@ async def run_invocation(
             await proc.stdin.drain()
     proc.stdin.close()
 
+    transcript_errors: list[str] = []
     pumps = asyncio.gather(
-        _pump(proc.stdout, parser, on_event, is_stderr=False),
-        _pump(proc.stderr, parser, on_event, is_stderr=True),
+        _pump(proc.stdout, parser, on_event, is_stderr=False, transcript_fd=transcript_fd, transcript_errors=transcript_errors),
+        _pump(proc.stderr, parser, on_event, is_stderr=True, transcript_fd=transcript_fd, transcript_errors=transcript_errors),
     )
 
     timed_out = False
@@ -146,8 +178,14 @@ async def run_invocation(
         await _terminate(proc)
         wait_proc.cancel()
         pumps.cancel()
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(asyncio.CancelledError, Exception):
             await pumps
+        if transcript_fd is not None:
+            with contextlib.suppress(OSError):
+                os.fsync(transcript_fd)
+            with contextlib.suppress(OSError):
+                os.close(transcript_fd)
+            transcript_fd = None
         raise
     finally:
         if cancel_waiter is not None:
@@ -160,7 +198,20 @@ async def run_invocation(
             await asyncio.wait_for(pumps, timeout=10)
 
     duration = time.monotonic() - start
-    result = parser.result(proc.returncode, duration, spec.cwd)
+    try:
+        result = parser.result(proc.returncode, duration, spec.cwd)
+    except Exception as exc:
+        result = AgentResult(status=ResultStatus.ERROR, error_kind=ErrorKind.INVALID_OUTPUT, error_detail=f"provider response parsing failed: {type(exc).__name__}", exit_code=proc.returncode, duration_s=duration)
+    if transcript_fd is not None:
+        try:
+            os.fsync(transcript_fd)
+        except OSError as exc:
+            transcript_errors.append(str(exc))
+        os.close(transcript_fd)
+    if transcript_errors:
+        result = result.model_copy(update={"status": ResultStatus.ERROR, "error_kind": ErrorKind.INVALID_OUTPUT, "error_detail": "secure transcript persistence failed", "transcript_path": spec.transcript_path, "transcript_status": "failed"})
+    if spec.transcript_path and not transcript_errors:
+        result = result.model_copy(update={"transcript_path": spec.transcript_path, "transcript_status": "captured"})
     if timed_out:
         result = result.model_copy(
             update={

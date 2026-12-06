@@ -106,3 +106,14 @@ class TestPick:
 
     def test_failed_agents_excluded(self, tracker: QuotaTracker) -> None:
         assert tracker.pick(["alpha", "beta"], "alpha", ["beta"]) == (None, 0.0)
+
+
+def test_usage_merge_keeps_cost_unknown_when_either_measurement_is_missing() -> None:
+    known = Usage(input_tokens=2, output_tokens=3, total_cost_usd=0.25)
+    unknown = Usage(input_tokens=5, output_tokens=7, total_cost_usd=None)
+
+    merged = known.merged(unknown)
+
+    assert merged.input_tokens == 7
+    assert merged.output_tokens == 10
+    assert merged.total_cost_usd is None
