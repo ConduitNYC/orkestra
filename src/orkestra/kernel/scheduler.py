@@ -166,6 +166,18 @@ class Orchestrator:
 
     async def execute(self, run_id: str) -> RunState:
         """Main loop: schedule ready tasks until terminal state."""
+        director = self.director_service
+        previous_sink = getattr(director, "usage_sink", None) if director is not None else None
+        if director is not None:
+            director.usage_sink = lambda name, usage: self.store.add_usage(run_id, name, None, usage)
+        try:
+            return await self._execute_run(run_id)
+        finally:
+            if director is not None:
+                director.usage_sink = previous_sink
+
+    async def _execute_run(self, run_id: str) -> RunState:
+        """Execute a run with its director usage sink installed."""
         self.store.get_run(run_id)  # existence check with a clear error
         tasks = {t.key: t for t in self.store.tasks_for_run(run_id)}
         if not tasks:
@@ -1415,6 +1427,9 @@ class Orchestrator:
         task = self.store.get_task(decision.task_id)
         if option == "retry":
             # Reset budgets by treating this as a fresh dispatch cycle.
+            self.store.set_run_budget_floor(
+                decision.run_id, self.store.max_usage_entry_id(decision.run_id)
+            )
             self.store.set_task_state(task.task_id, TaskState.READY, expected=(TaskState.BLOCKED,))
             with self.store.db.tx() as conn:
                 conn.execute(

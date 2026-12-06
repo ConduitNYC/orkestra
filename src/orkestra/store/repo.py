@@ -196,6 +196,12 @@ class Store:
                 (json.dumps(payload), _now(), run_id),
             )
 
+    def get_run_budget_floor(self, run_id: str) -> int:
+        return int(self.get_run(run_id).payload.get("budget_reset_entry_id", 0) or 0)
+
+    def set_run_budget_floor(self, run_id: str, entry_id: int) -> None:
+        self.update_run_payload(run_id, budget_reset_entry_id=int(entry_id))
+
     # ------------------------------------------------------------ tasks
 
     def add_task(self, run_id: str, spec: TaskSpec, assignment: Assignment | None) -> str:
@@ -753,14 +759,23 @@ class Store:
                 ),
             )
 
-    def usage_summary(self, run_id: str) -> list[dict[str, Any]]:
+    def max_usage_entry_id(self, run_id: str) -> int:
+        row = self.db.query_one(
+            "SELECT COALESCE(MAX(entry_id), 0) AS entry_id FROM usage_log WHERE run_id = ?",
+            (run_id,),
+        )
+        return int(row["entry_id"]) if row else 0
+
+    def usage_summary(self, run_id: str, *, min_entry_id: int = 0) -> list[dict[str, Any]]:
+        entry_filter = " AND entry_id > ?" if min_entry_id > 0 else ""
         rows = self.db.query(
             "SELECT agent, CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(input_tokens)=COUNT(*) THEN SUM(input_tokens) END AS input_tokens,"
             " CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(cached_input_tokens)=COUNT(*) THEN SUM(cached_input_tokens) END AS cached_input_tokens,"
             " CASE WHEN SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END)=0 AND COUNT(output_tokens)=COUNT(*) THEN SUM(output_tokens) END AS output_tokens,"
             " CASE WHEN COUNT(total_cost_usd)=COUNT(*) THEN SUM(total_cost_usd) END AS total_cost_usd,"
             " COUNT(*) AS calls, SUM(CASE WHEN usage_status IN ('unknown', 'legacy_unknown') THEN 1 ELSE 0 END) AS unknown_calls,"
-            " SUM(CASE WHEN usage_status = 'partial' THEN 1 ELSE 0 END) AS partial_calls FROM usage_log WHERE run_id = ? GROUP BY agent",
-            (run_id,),
+            " SUM(CASE WHEN usage_status = 'partial' THEN 1 ELSE 0 END) AS partial_calls FROM usage_log WHERE run_id = ?"
+            + entry_filter + " GROUP BY agent",
+            (run_id, min_entry_id) if min_entry_id > 0 else (run_id,),
         )
         return [dict(r) for r in rows]

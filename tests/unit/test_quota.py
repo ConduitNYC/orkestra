@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from orkestra.kernel.quota import QuotaTracker
+from orkestra.kernel.scheduler import Orchestrator
 from orkestra.schemas.agent import Usage
+from orkestra.schemas.common import TaskKind, TaskState
 from orkestra.schemas.config import ProjectConfig
+from orkestra.schemas.decision import DecisionOption, HumanDecision
+from orkestra.schemas.task import TaskSpec
 from orkestra.store import Database, Store
 
 
@@ -117,3 +122,59 @@ def test_usage_merge_keeps_cost_unknown_when_either_measurement_is_missing() -> 
     assert merged.input_tokens == 7
     assert merged.output_tokens == 10
     assert merged.total_cost_usd is None
+
+
+def test_retry_resets_budget_window_and_preserves_history(tracker: QuotaTracker) -> None:
+    tracker.store.add_usage(tracker.run_id, "alpha", None, Usage())
+    assert tracker.pick([], "alpha", ["beta"]) == ("beta", 0.0)
+    task_id = tracker.store.add_task(
+        tracker.run_id, TaskSpec(key="retry", title="retry", kind=TaskKind.IMPLEMENT), None
+    )
+    tracker.store.set_task_state(task_id, TaskState.READY)
+    tracker.store.set_task_state(task_id, TaskState.RUNNING)
+    tracker.store.set_task_state(task_id, TaskState.BLOCKED)
+    decision = HumanDecision(
+        decision_id="decision-retry", run_id=tracker.run_id, task_id=task_id,
+        question="retry?", why_blocked="budget", options=[DecisionOption(key="retry", label="Retry")],
+    )
+    tracker.store.add_decision(decision)
+    orch = Orchestrator.__new__(Orchestrator)
+    orch.store = tracker.store
+    orch.apply_decision(decision.decision_id, "retry")
+    assert tracker.pick([], "alpha", ["beta"]) == ("alpha", 0.0)
+    summary = tracker.store.usage_summary(tracker.run_id)
+    assert summary[0]["unknown_calls"] == 1
+    assert tracker.store.usage_summary(
+        tracker.run_id, min_entry_id=tracker.store.get_run_budget_floor(tracker.run_id)
+    ) == []
+
+
+def test_post_retry_unknown_usage_still_exhausts_budget(tracker: QuotaTracker) -> None:
+    tracker.store.set_run_budget_floor(
+        tracker.run_id, tracker.store.max_usage_entry_id(tracker.run_id)
+    )
+    tracker.store.add_usage(tracker.run_id, "alpha", None, Usage())
+    assert tracker.budget_exhausted("alpha") is True
+
+
+def test_execute_scopes_director_usage_sink(tracker: QuotaTracker) -> None:
+    class Director:
+        usage_sink = None
+
+    director = Director()
+    previous_sink = lambda _name, _usage: None
+    director.usage_sink = previous_sink
+    orch = Orchestrator.__new__(Orchestrator)
+    orch.store = tracker.store
+    orch.director_service = director
+
+    async def fake_execute(_run_id: str):
+        director.usage_sink("director_service", Usage(input_tokens=12, output_tokens=3))
+        return None
+
+    orch._execute_run = fake_execute
+    asyncio.run(orch.execute(tracker.run_id))
+    assert director.usage_sink is previous_sink
+    row = next(r for r in tracker.store.usage_summary(tracker.run_id) if r["agent"] == "director_service")
+    assert row["input_tokens"] == 12
+    assert row["output_tokens"] == 3

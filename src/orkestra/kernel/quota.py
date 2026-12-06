@@ -41,7 +41,9 @@ class QuotaTracker:
     # ------------------------------------------------------------ budgets
 
     def tokens_used(self, agent: str) -> int | None:
-        rows = self.store.usage_summary(self.run_id)
+        rows = self.store.usage_summary(
+            self.run_id, min_entry_id=self.store.get_run_budget_floor(self.run_id)
+        )
         for row in rows:
             if row["agent"] == agent:
                 if row["input_tokens"] is None or row["output_tokens"] is None:
