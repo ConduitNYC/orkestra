@@ -44,6 +44,7 @@ def primary(target: Annotated[str, typer.Argument()] = "status") -> None:
     from orkestra.schemas.config import load_config
     from orkestra.schemas.common import RunState
 
+    target = "codex" if target == "chatgpt" else target
     if target not in {"status", "codex", "claude", "antigravity"}:
         _fail(f"invalid primary target {target!r}")
     root = find_project_root(None)

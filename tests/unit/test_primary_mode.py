@@ -60,6 +60,13 @@ def test_old_configuration_defaults_primary(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert load_config(path).policy.primary_agent == "codex"
+    path.write_text(
+        'version=1\n[project]\nname="demo"\n'
+        '[agents.alpha]\nadapter="fake"\n[agents.beta]\nadapter="fake"\n'
+        '[director]\nagent="alpha"\n[policy]\nprimary_agent="chatgpt"\n',
+        encoding="utf-8",
+    )
+    assert load_config(path).policy.primary_agent == "codex"
 
 
 def test_heuristic_never_selects_primary_as_reviewer() -> None:
@@ -93,6 +100,12 @@ def test_cli_primary_rewrites_config_and_preserves_db(tmp_path: Path, monkeypatc
     for target in ("claude", "antigravity", "codex"):
         assert runner.invoke(app, ["primary", target]).exit_code == 0
         assert load_config(config).policy.primary_agent == target
+    assert runner.invoke(app, ["primary", "bogus"]).exit_code != 0
+    alias_result = runner.invoke(app, ["primary", "chatgpt"])
+    assert alias_result.exit_code == 0
+    assert 'primary_agent = "codex"' in config.read_text(encoding="utf-8")
+    assert load_config(config).policy.primary_agent == "codex"
+    assert "codex" in alias_result.output and "codex-cli" not in alias_result.output
     assert runner.invoke(app, ["primary", "bogus"]).exit_code != 0
     assert runner.invoke(app, ["primary", "claude"]).exit_code == 0
 

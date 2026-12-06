@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -95,6 +96,11 @@ class PolicyConfig(BaseModel):
     )
     sandbox: Literal["none", "docker"] = "none"
     primary_agent: Literal["codex", "claude", "antigravity"] = "codex"
+
+    @field_validator("primary_agent", mode="before")
+    @classmethod
+    def _normalize_primary_agent(cls, value: object) -> object:
+        return "codex" if value == "chatgpt" else value
 
 
 class VerifyConfig(BaseModel):
