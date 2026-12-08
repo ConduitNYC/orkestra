@@ -150,10 +150,14 @@ def to_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
     codex rejects schemas whose ``required`` omits defaulted fields).
     """
 
-    def walk(node: Any, field_name: str | None = None) -> Any:
+    def walk(
+        node: Any, field_name: str | None = None, *, property_map: bool = False
+    ) -> Any:
         if isinstance(node, dict):
+            if property_map:
+                return {k: walk(v, k) for k, v in node.items()}
             out = {
-                k: walk(v, k)
+                k: walk(v, k, property_map=(k == "properties"))
                 for k, v in node.items()
                 if k not in ("default", "title")
             }
