@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 import asyncio
 from pathlib import Path
+import pytest
 
 from orkestra.kernel.parallel_isolation import (
     EnvironmentSpec,
@@ -55,6 +56,18 @@ class TestEnvironmentBoundaries(unittest.TestCase):
         ):
             self.assertIsNotNone(protected_runtime_target(target), target)
         self.assertIsNone(protected_runtime_target("/tmp/orc-test"))
+
+    def test_stable_package_location_allows_targets_but_experimental_refuses(self):
+        import orkestra.kernel.parallel_isolation as isolation
+
+        original = isolation.__file__
+        try:
+            isolation.__file__ = "/home/orkestra/venv/lib/python/site-packages/orkestra/kernel/parallel_isolation.py"
+            self.assertIsNone(protected_runtime_target("/home/orkestra/orkestra"))
+            isolation.__file__ = "/tmp/experimental/src/orkestra/kernel/parallel_isolation.py"
+            self.assertIsNotNone(protected_runtime_target("/home/orkestra/orkestra"))
+        finally:
+            isolation.__file__ = original
 
     def test_verification_refuses_stable_checkout_venv_and_sealed_runner(self):
         from orkestra.errors import VerificationError
@@ -156,3 +169,47 @@ class TestProjectQueues(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_run_invocation_refuses_protected_executable_before_spawn(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from orkestra.adapters.base import InvocationSpec
+    from orkestra.adapters import runner
+
+    protected = "/home/orkestra/venv/bin/python-protected"
+    spawn = AsyncMock()
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+    result = asyncio.run(runner.run_invocation(
+        InvocationSpec(argv=[protected, "-V"], cwd=str(tmp_path)), object(), lambda event: None
+    ))
+    assert protected in result.error_detail
+    spawn.assert_not_awaited()
+
+
+def test_verification_refuses_protected_executable_before_spawn(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from orkestra.verify import runner
+    from orkestra.errors import VerificationError
+
+    protected = "/home/orkestra/venv/bin/python-protected"
+    spawn = AsyncMock()
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(VerificationError) as caught:
+        asyncio.run(runner.run_verification([f"{protected} -V"], tmp_path))
+    assert protected in str(caught.value)
+    spawn.assert_not_awaited()
+
+
+def test_build_app_refusal_does_not_open_store(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import orkestra.app as app_module
+    from orkestra.errors import ConfigError
+
+    (tmp_path / ".orkestra").mkdir()
+    (tmp_path / ".orkestra" / "config.toml").write_text("invalid but never loaded")
+    monkeypatch.setattr(app_module, "protected_runtime_target", lambda *paths: "test protected path")
+    store = Mock()
+    monkeypatch.setattr(app_module, "Store", store)
+    with pytest.raises(ConfigError, match="test protected path"):
+        app_module.build_app(tmp_path)
+    store.assert_not_called()

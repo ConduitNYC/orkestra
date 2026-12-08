@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from orkestra.errors import VerificationError
-from orkestra.kernel.parallel_isolation import protected_runtime_target
+from orkestra.kernel.parallel_isolation import protected_runtime_executable, protected_runtime_target
 
 _ENV_ALLOWLIST = (
     "PATH",
@@ -208,6 +208,9 @@ async def run_verification(
         argv = shlex.split(command)
         if not argv:
             continue
+        blocked = protected_runtime_executable(argv[0])
+        if blocked:
+            raise VerificationError(blocked)
         start = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(

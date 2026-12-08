@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
+import sys
 from typing import Any, Iterable
 
 
@@ -21,8 +22,19 @@ PROTECTED_RUNTIME_PATHS = (
 )
 
 
+def is_stable_runtime() -> bool:
+    """Whether this process imported Orkestra from a designated stable tree."""
+    package = Path(__file__).resolve(strict=False)
+    return any(
+        package == root or root in package.parents
+        for root in (Path("/home/orkestra/venv"), Path("/home/orkestra/orkestra"))
+    )
+
+
 def protected_runtime_target(*paths: str | Path | None) -> str | None:
     """Return a reason when a run target resolves into a sealed stable path."""
+    if is_stable_runtime():
+        return None
     for value in paths:
         if value is None or not str(value).strip():
             continue
@@ -37,6 +49,28 @@ def protected_runtime_target(*paths: str | Path | None) -> str | None:
             if (target == root or root in target.parents or raw_target == raw_root
                     or raw_root in raw_target.parents):
                 return f"runtime target is protected: {target} (under {root})"
+    return None
+
+
+def protected_runtime_executable(value: str | Path | None) -> str | None:
+    """Reject subprocess executables in sealed trees during non-stable runs.
+
+    Compare the supplied path before resolving symlinks, so a venv interpreter
+    cannot hide its protected location behind a link to a shared binary.
+    """
+    if is_stable_runtime() or value is None or not str(value).strip():
+        return None
+    try:
+        target = Path(value).expanduser().absolute()
+        current = Path(sys.executable).expanduser().absolute()
+    except (OSError, TypeError, ValueError):
+        return None
+    if target == current:
+        return None
+    for protected in PROTECTED_RUNTIME_PATHS:
+        root = protected.expanduser().absolute()
+        if target == root or root in target.parents:
+            return f"runtime executable is protected: {target} (under {root})"
     return None
 
 
