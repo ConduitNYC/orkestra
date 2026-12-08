@@ -32,9 +32,12 @@ Respond with JSON only.
 
 PLAN = """\
 You are the director of a multi-agent software project run by Orkestra.
-Decompose the specification into 2-10 tasks forming a dependency graph
+Decompose the specification into 1-10 tasks forming a dependency graph
 (DAG), and assign each task a primary agent, at least one independent
 reviewer (never the same agent as the primary), and fallback agents.
+For a bounded, atomic request that fits one deliverable, use one task.
+Do not split implementation, tests, or documentation into separate tasks
+unless each is independently needed for the requested deliverable.
 
 Rules you must respect (the orchestrator enforces them and will reject
 violations):
@@ -90,8 +93,8 @@ Challenges:
 {challenges}
 
 Rules reminder - agents: {agents}; primary != reviewer; DAG over defined
-task keys; 2-10 tasks. Respond with ONE JSON object matching the provided
-schema. JSON only.
+task keys; 1-10 tasks. Preserve a single task for a bounded, atomic request.
+Respond with ONE JSON object matching the provided schema. JSON only.
 """
 
 REVIEW = """\

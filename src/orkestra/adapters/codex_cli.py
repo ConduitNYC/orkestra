@@ -30,6 +30,19 @@ from orkestra.schemas.agent import (
 from orkestra.schemas.task import TaskBrief
 
 
+# Codex strict JSON schemas require closed object properties. Keep this
+# vocabulary aligned with director.prompts.ANALYZE.
+_CAPABILITY_DEMAND_NAMES = (
+    "implementation",
+    "bug_detection",
+    "structured_output",
+    "research",
+    "documentation",
+    "code_reasoning",
+    "instruction_following",
+)
+
+
 class CodexParser(StreamParser):
     def __init__(self, expect_structured: bool) -> None:
         self.expect_structured = expect_structured
@@ -137,15 +150,29 @@ def to_strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
     codex rejects schemas whose ``required`` omits defaulted fields).
     """
 
-    def walk(node: Any) -> Any:
+    def walk(node: Any, field_name: str | None = None) -> Any:
         if isinstance(node, dict):
-            out = {k: walk(v) for k, v in node.items() if k not in ("default", "title")}
+            out = {
+                k: walk(v, k)
+                for k, v in node.items()
+                if k not in ("default", "title")
+            }
+            if (
+                field_name == "capability_demands"
+                and out.get("type") == "object"
+                and isinstance(out.get("additionalProperties"), dict)
+                and not isinstance(out.get("properties"), dict)
+            ):
+                value_schema = out.pop("additionalProperties")
+                out["properties"] = {
+                    name: value_schema for name in _CAPABILITY_DEMAND_NAMES
+                }
             if out.get("type") == "object" and isinstance(out.get("properties"), dict):
                 out["required"] = list(out["properties"].keys())
                 out["additionalProperties"] = False
             return out
         if isinstance(node, list):
-            return [walk(item) for item in node]
+            return [walk(item, field_name) for item in node]
         return node
 
     from typing import cast
