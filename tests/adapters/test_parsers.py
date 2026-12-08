@@ -98,6 +98,30 @@ class TestClaudeParser:
         kinds = [e.kind.value for e in events]
         assert kinds == ["text", "tool"]
 
+    def test_invocation_keeps_prompt_as_final_positional_argument(self, tmp_path) -> None:
+        from orkestra.adapters.claude_code import ClaudeCodeAdapter
+        from orkestra.schemas.common import TaskKind
+        from orkestra.schemas.task import TaskBrief
+
+        brief = TaskBrief(task_id="t", run_id="r", title="t", kind=TaskKind.IMPLEMENT,
+                          instructions="fixture prompt", cwd=str(tmp_path), timeout_s=30)
+        adapter = ClaudeCodeAdapter(model="fixture-model")
+        adapter.which = lambda: "claude-fixture"
+        argv = adapter.build_invocation(brief).argv
+        assert argv[0:2] == ["claude-fixture", "-p"]
+        assert argv[-1] == "fixture prompt"
+        assert argv[argv.index("--model") + 1] == "fixture-model"
+
+    def test_permission_failure_fixture_is_classified(self) -> None:
+        parser = ClaudeParser()
+        feed(parser, [json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "I do not have permission to run this command"}
+        ]}}), json.dumps({"type": "result", "is_error": False, "result": "blocked"})])
+        result = parser.result(1, 1.0, "/fixture")
+        assert result.status is ResultStatus.ERROR
+        assert result.error_kind is ErrorKind.POLICY
+        assert parser.permission_blocked
+
 
 class TestCodexParser:
     LINES = [

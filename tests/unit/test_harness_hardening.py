@@ -74,6 +74,12 @@ class TestAntigravityHardening(unittest.TestCase):
             r = _parser_result(p, code=code)
             self.assertEqual(r.status if expected is ResultStatus.OK else r.error_kind, expected)
 
+    def test_antigravity_success_empty_response_fails_without_activity(self):
+        p = AntigravityParser(False)
+        _feed(p, json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": ""}}), is_stderr=False)
+        result = _parser_result(p)
+        self.assertEqual(result.error_kind, ErrorKind.INVALID_OUTPUT)
+
 
 class TestHarnessHelpers(unittest.TestCase):
     def _orchestrator(self, tmp: Path, *, adapter: str = "fake", run_commands=None, autonomy="safe"):

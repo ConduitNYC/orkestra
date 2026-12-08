@@ -14,6 +14,30 @@ from typing import Any, Iterable
 
 ENVIRONMENT_NAMES = frozenset({"stable", "experimental", "isolated_test", "setflow"})
 PROJECTS = frozenset({"setflow", "orkestra"})
+PROTECTED_RUNTIME_PATHS = (
+    Path("/home/orkestra/orkestra"),
+    Path("/home/orkestra/venv"),
+    Path("/home/orkestra/review-preview"),
+)
+
+
+def protected_runtime_target(*paths: str | Path | None) -> str | None:
+    """Return a reason when a run target resolves into a sealed stable path."""
+    for value in paths:
+        if value is None or not str(value).strip():
+            continue
+        try:
+            raw_target = Path(value).expanduser().absolute()
+            target = _canonical(value)
+        except (OSError, TypeError, ValueError):
+            return f"invalid runtime target: {value}"
+        for protected in PROTECTED_RUNTIME_PATHS:
+            raw_root = protected.expanduser().absolute()
+            root = _canonical(protected)
+            if (target == root or root in target.parents or raw_target == raw_root
+                    or raw_root in raw_target.parents):
+                return f"runtime target is protected: {target} (under {root})"
+    return None
 
 
 @dataclass(frozen=True)

@@ -26,6 +26,7 @@ from orkestra.schemas.agent import (
     ResultStatus,
 )
 from orkestra.verify.runner import gate_env, subprocess_env
+from orkestra.kernel.parallel_isolation import protected_runtime_target
 
 if TYPE_CHECKING:
     from orkestra.adapters.base import InvocationSpec, StreamParser
@@ -98,6 +99,9 @@ async def run_invocation(
 ) -> AgentResult:
     """Run one adapter invocation to completion, timeout, or cancellation."""
     start = time.monotonic()
+    blocked = protected_runtime_target(spec.cwd)
+    if blocked:
+        return AgentResult(status=ResultStatus.ERROR, error_kind=ErrorKind.POLICY, error_detail=blocked)
     transcript_fd: int | None = None
     if spec.transcript_path:
         transcript = Path(spec.transcript_path)

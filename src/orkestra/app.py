@@ -9,6 +9,7 @@ from orkestra.adapters import build_adapter
 from orkestra.adapters.base import AgentAdapter
 from orkestra.director import DirectorService
 from orkestra.errors import ConfigError
+from orkestra.kernel.parallel_isolation import protected_runtime_target
 from orkestra.kernel.scheduler import Orchestrator
 from orkestra.policy import PolicyEngine
 from orkestra.schemas.config import ProjectConfig, load_config
@@ -49,6 +50,9 @@ def find_project_root(start: Path | None = None) -> Path:
 
 def build_app(root: Path | None = None, *, offline: bool = False) -> App:
     project_root = find_project_root(root)
+    protected = protected_runtime_target(project_root, project_root / DB_RELPATH)
+    if protected:
+        raise ConfigError(f"refusing to open protected stable runtime: {protected}")
     config = load_config(project_root / CONFIG_RELPATH)
     if config.policy.sandbox == "docker":
         from orkestra.adapters.docker import validate_sandbox_config

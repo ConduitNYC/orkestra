@@ -134,7 +134,11 @@ class ClaudeParser(StreamParser):
             is_error = bool(self.final.get("is_error"))
             error_kind = ErrorKind.NONE
             detail = ""
-            if is_error:
+            if self.permission_blocked:
+                is_error = True
+                error_kind = ErrorKind.POLICY
+                detail = "headless permission denial; configure the required CLI permissions"
+            elif is_error:
                 error_kind = (
                     self.last_error_kind
                     if self.last_error_kind is not ErrorKind.NONE

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+import asyncio
+from pathlib import Path
 
 from orkestra.kernel.parallel_isolation import (
     EnvironmentSpec,
@@ -9,6 +11,7 @@ from orkestra.kernel.parallel_isolation import (
     check_promotion_gate,
     validate_environment_boundaries,
     verify_rollback_backup,
+    protected_runtime_target,
 )
 
 
@@ -43,6 +46,28 @@ class TestEnvironmentBoundaries(unittest.TestCase):
         result = validate_environment_boundaries(specs)
         self.assertFalse(result.valid)
         self.assertTrue(result.errors)
+
+    def test_stable_checkout_venv_database_and_sealed_runner_are_refused(self):
+        for target in (
+            "/home/orkestra/orkestra/.orkestra/orkestra.db",
+            "/home/orkestra/venv/bin/python",
+            "/home/orkestra/review-preview/runner",
+        ):
+            self.assertIsNotNone(protected_runtime_target(target), target)
+        self.assertIsNone(protected_runtime_target("/tmp/orc-test"))
+
+    def test_verification_refuses_stable_checkout_venv_and_sealed_runner(self):
+        from orkestra.errors import VerificationError
+        from orkestra.verify.runner import run_verification
+
+        for cwd, command in (
+            ("/home/orkestra/orkestra", "true"),
+            ("/tmp/orc-test", "/home/orkestra/venv/bin/python -V"),
+            ("/home/orkestra/review-preview", "true"),
+        ):
+            with self.subTest(cwd=cwd, command=command):
+                with self.assertRaises(VerificationError):
+                    asyncio.run(run_verification([command], Path(cwd)))
 
 
 class TestPromotionGate(unittest.TestCase):
