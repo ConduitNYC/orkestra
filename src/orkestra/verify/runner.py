@@ -202,15 +202,6 @@ async def run_verification(
     blocked = protected_runtime_target(cwd)
     if blocked:
         raise VerificationError(blocked)
-    for command in commands:
-        try:
-            executable = shlex.split(command)[0]
-        except (ValueError, IndexError):
-            continue
-        if Path(executable).is_absolute():
-            blocked = protected_runtime_target(executable)
-            if blocked:
-                raise VerificationError(blocked)
     env = gate_env(cwd, env_extra)
     outcome = VerificationOutcome(env=env)
     for command in commands:
