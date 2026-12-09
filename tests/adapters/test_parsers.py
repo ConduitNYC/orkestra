@@ -342,6 +342,52 @@ class TestCodexStrictSchema:
 
         check(schema)
 
+    def test_director_capability_demands_are_closed(self) -> None:
+        from orkestra.adapters.codex_cli import to_strict_schema
+        from orkestra.schemas.director import DirectorAnalysis
+
+        schema = to_strict_schema(DirectorAnalysis.model_json_schema())
+        capabilities = schema["properties"]["capability_demands"]
+        names = list(capabilities["properties"])
+
+        assert capabilities["additionalProperties"] is False
+        assert names
+        assert capabilities["required"] == names
+
+    def test_capability_names_match_analyze_vocabulary(self) -> None:
+        import re
+
+        from orkestra.adapters.codex_cli import _CAPABILITY_DEMAND_NAMES
+        from orkestra.director.prompts import ANALYZE
+
+        vocabulary = re.search(
+            r"Use capability names from this vocabulary where applicable:\s*(.*?)\.",
+            ANALYZE,
+            re.DOTALL,
+        )
+        assert vocabulary is not None
+        assert tuple(re.findall(r"[a-z_]+", vocabulary.group(1))) == _CAPABILITY_DEMAND_NAMES
+
+    def test_property_names_title_and_default_survive_keyword_removal(self) -> None:
+        from orkestra.adapters.codex_cli import to_strict_schema
+
+        schema = to_strict_schema(
+            {
+                "title": "Root title",
+                "default": "Root default",
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "title": "Property title"},
+                    "default": {"type": "string", "default": "property default"},
+                },
+            }
+        )
+
+        assert "title" not in schema
+        assert "default" not in schema
+        assert set(schema["properties"]) == {"title", "default"}
+        assert all("title" not in prop and "default" not in prop for prop in schema["properties"].values())
+
 
 class TestEffortWiring:
     def test_antigravity_effort_flag(self) -> None:
