@@ -16,6 +16,7 @@ Surface verified live 2026-07-24 against agy 1.1.6 (samples/):
 from __future__ import annotations
 
 from collections.abc import Iterable
+from math import isfinite
 from typing import Any
 
 from orkestra.adapters.base import AdapterInfo, AgentAdapter, InvocationSpec, StreamParser
@@ -96,11 +97,26 @@ class AntigravityParser(StreamParser):
     def result(self, exit_code: int | None, duration_s: float, cwd: str) -> AgentResult:
         stderr = "\n".join(self.stderr_tail)
         if self.final is not None:
-            usage_raw = self.final.get("usage") or {}
-            usage = Usage(
-                input_tokens=int(usage_raw.get("input_tokens") or 0),
-                output_tokens=int(usage_raw.get("output_tokens") or 0),
-            )
+            usage_raw = self.final.get("usage")
+            if isinstance(usage_raw, dict):
+                def numeric_value(key: str, convert: Any) -> Any:
+                    value = usage_raw.get(key)
+                    if isinstance(value, bool):
+                        return None
+                    if isinstance(value, int):
+                        return convert(value)
+                    if isinstance(value, float) and isfinite(value):
+                        return convert(value)
+                    return None
+
+                usage = Usage(
+                    input_tokens=numeric_value("input_tokens", int),
+                    output_tokens=numeric_value("output_tokens", int),
+                    cached_input_tokens=numeric_value("cached_input_tokens", int),
+                    total_cost_usd=numeric_value("total_cost_usd", float),
+                )
+            else:
+                usage = Usage()
             conversation_id = str(self.final.get("conversation_id") or self.conversation_id)
             status = str(self.final.get("status") or "")
             text = str(self.final.get("response") or "")
@@ -234,8 +250,16 @@ class AntigravityCliAdapter(AgentAdapter):
         )
 
     def build_invocation(self, brief: TaskBrief) -> InvocationSpec:
+        import os as _os
+
         timeout_arg = f"{max(brief.timeout_s, 60)}s"
+        max_chars = int(_os.environ.get("ORKESTRA_AGY_MAX_PROMPT_CHARS", "16000"))
         instructions = brief.instructions
+        if max_chars > 0 and len(instructions) > max_chars:
+            instructions = (
+                instructions[:max_chars]
+                + f"\n\n[truncated {len(brief.instructions) - max_chars} chars to conserve agy quota]"
+            )
         if brief.json_schema is not None:
             # No native schema flag: embed the schema in the prompt and rely
             # on extract_json_object + kernel-side validation/retries.
@@ -268,7 +292,7 @@ class AntigravityCliAdapter(AgentAdapter):
             cli_value = ADAPTER_EFFORT["antigravity-cli"].cli_value(self.effort)
             if cli_value:
                 argv += ["--effort", cli_value]
-        if brief.resume_session_id:
+        if brief.resume_session_id and _os.environ.get("ORKESTRA_AGY_RESUME") == "1":
             argv += ["--conversation", brief.resume_session_id]
         return InvocationSpec(argv=argv, cwd=brief.cwd, timeout_s=brief.timeout_s + 30)
 
