@@ -65,6 +65,26 @@ class TestFailureDetail:
         assert len(detail) < 600
         assert "truncated" in detail
 
+    def test_truncation_keeps_the_end_of_both_streams(self) -> None:
+        stdout = "x" * 10_000 + "\n3 failed, 1 passed"
+        stderr = "e" * 10_000 + "\nAssertionError: boom"
+        outcome = VerificationOutcome(results=[CommandResult("pytest", 1, 0.1, stdout, stderr)])
+        detail = outcome.failure_detail(500)
+        assert "3 failed, 1 passed" in detail
+        assert detail.endswith("AssertionError: boom")
+        assert len(detail) < 600
+
+    def test_every_failing_command_keeps_its_summary(self) -> None:
+        outcome = VerificationOutcome(
+            results=[
+                CommandResult("first", 1, 0.1, "a" * 10_000 + "first summary", ""),
+                CommandResult("second", 1, 0.1, "b" * 10_000 + "second summary", ""),
+            ]
+        )
+        detail = outcome.failure_detail(500)
+        assert "first summary" in detail
+        assert "second summary" in detail
+
     def test_no_output_is_stated(self) -> None:
         outcome = VerificationOutcome(results=[CommandResult("x", 2, 0.1, "", "")])
         assert "(no output)" in outcome.failure_detail()

@@ -150,6 +150,24 @@ class CommandResult:
         return self.exit_code == 0
 
 
+def _tail_streams(streams: list[str], limit: int) -> str:
+    """Fit streams into ``limit`` chars, keeping the END of each.
+
+    Test runners print their summary last. A short stream gives its unused
+    share to the longer one, so neither can crowd the other out.
+    """
+    budgets: dict[int, int] = {}
+    left = limit
+    by_length = sorted(range(len(streams)), key=lambda i: len(streams[i]))
+    for done, i in enumerate(by_length):
+        budgets[i] = min(len(streams[i]), left // (len(streams) - done))
+        left -= budgets[i]
+    return "\n".join(
+        s if len(s) <= budgets[i] else "… (truncated)\n" + s[len(s) - budgets[i] :]
+        for i, s in enumerate(streams)
+    )
+
+
 @dataclass
 class VerificationOutcome:
     results: list[CommandResult] = field(default_factory=list)
@@ -181,14 +199,13 @@ class VerificationOutcome:
     def failure_detail(self, max_chars: int = 4000) -> str:
         """Output of the failing command(s) - what the user and the
         repairing agent need in order to understand the rejection."""
+        failed = [r for r in self.results if not r.passed]
         chunks = []
-        for r in self.results:
-            if r.passed:
-                continue
-            body = "\n".join(part for part in (r.stdout_tail, r.stderr_tail) if part.strip())
+        for r in failed:
+            streams = [part for part in (r.stdout_tail, r.stderr_tail) if part.strip()]
+            body = _tail_streams(streams, max_chars // len(failed))
             chunks.append(f"$ {r.command}   (exit {r.exit_code})\n{body or '(no output)'}")
-        text = "\n\n".join(chunks)
-        return text[:max_chars] + ("\n… (truncated)" if len(text) > max_chars else "")
+        return "\n\n".join(chunks)
 
 
 async def run_verification(
