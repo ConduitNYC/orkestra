@@ -9,7 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-import sys
+import os
+import shutil
 from typing import Any, Iterable
 
 
@@ -39,20 +40,36 @@ def protected_runtime_target(*paths: str | Path | None) -> str | None:
         if value is None or not str(value).strip():
             continue
         try:
-            raw_target = Path(value).expanduser().absolute()
+            raw_target = Path(os.path.normpath(str(Path(value).expanduser())))
+            if not raw_target.is_absolute():
+                raw_target = Path.cwd() / raw_target
             target = _canonical(value)
         except (OSError, TypeError, ValueError):
             return f"invalid runtime target: {value}"
         for protected in PROTECTED_RUNTIME_PATHS:
             raw_root = protected.expanduser().absolute()
             root = _canonical(protected)
-            if (target == root or root in target.parents or raw_target == raw_root
-                    or raw_root in raw_target.parents):
+            if target == root or root in target.parents or raw_target == raw_root or raw_root in raw_target.parents:
                 return f"runtime target is protected: {target} (under {root})"
     return None
 
 
-def protected_runtime_executable(value: str | Path | None) -> str | None:
+def protected_runtime_cwd(value: str | Path | None) -> str | None:
+    """Reject protected roots and their ancestors when used as a child cwd."""
+    if is_stable_runtime():
+        return None
+    try:
+        target = Path(os.getcwd() if value is None else value).expanduser().resolve(strict=False)
+    except (OSError, TypeError, ValueError):
+        return f"invalid runtime cwd: {value}"
+    for protected in PROTECTED_RUNTIME_PATHS:
+        root = _canonical(protected)
+        if target == root or root in target.parents or target in root.parents:
+            return f"runtime cwd is protected: {target} (overlaps {root})"
+    return None
+
+
+def protected_runtime_executable(value: str | Path | None, *, cwd: str | Path | None = None, path: str | None = None) -> str | None:
     """Reject subprocess executables in sealed trees during non-stable runs.
 
     Compare the supplied path before resolving symlinks, so a venv interpreter
@@ -61,16 +78,40 @@ def protected_runtime_executable(value: str | Path | None) -> str | None:
     if is_stable_runtime() or value is None or not str(value).strip():
         return None
     try:
-        target = Path(value).expanduser().absolute()
-        current = Path(sys.executable).expanduser().absolute()
+        command = str(value)
+        child_cwd = Path(os.getcwd() if cwd is None else cwd).expanduser().resolve(strict=False)
+        child_path = os.pathsep.join(
+            str((child_cwd / entry).resolve(strict=False)) if entry and not Path(entry).is_absolute()
+            else (entry or str(child_cwd))
+            for entry in (path if path is not None else os.defpath).split(os.pathsep)
+        )
+        supplied = Path(command).expanduser()
+        if "/" in command or os.sep in command:
+            if not supplied.is_absolute():
+                supplied = child_cwd / supplied
+        else:
+            resolved_name = shutil.which(command, path=child_path)
+            if resolved_name:
+                supplied = Path(resolved_name)
+            elif not supplied.is_absolute():
+                supplied = child_cwd / supplied
+        raw_supplied = str(supplied)
+        if raw_supplied == "/proc/self/cwd" or raw_supplied.startswith("/proc/self/cwd/"):
+            rel = raw_supplied[len("/proc/self/cwd"):].lstrip("/")
+            supplied = child_cwd / rel if rel else child_cwd
+        realpath_candidate = Path(os.path.realpath(str(supplied)))
+        realpath_parent = Path(os.path.realpath(str(supplied.parent))) / supplied.name
+        target = Path(os.path.normpath(str(supplied)))
+        unresolved = target
+        resolved_parent = target.parent.resolve(strict=False) / target.name
     except (OSError, TypeError, ValueError):
         return None
-    if target == current:
-        return None
     for protected in PROTECTED_RUNTIME_PATHS:
-        root = protected.expanduser().absolute()
-        if target == root or root in target.parents:
-            return f"runtime executable is protected: {target} (under {root})"
+        root = _canonical(protected)
+        for candidate in (realpath_candidate, realpath_parent, unresolved, resolved_parent):
+            canonical_root = protected.expanduser().absolute()
+            if candidate == root or root in candidate.parents or candidate == canonical_root or canonical_root in candidate.parents:
+                return f"runtime executable is protected: {candidate} (under {root})"
     return None
 
 

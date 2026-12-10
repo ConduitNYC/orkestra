@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from orkestra.errors import VerificationError
-from orkestra.kernel.parallel_isolation import protected_runtime_executable, protected_runtime_target
+from orkestra.kernel.parallel_isolation import protected_runtime_cwd, protected_runtime_executable
 
 _ENV_ALLOWLIST = (
     "PATH",
@@ -199,7 +199,7 @@ async def run_verification(
     env_extra: dict[str, str] | None = None,
 ) -> VerificationOutcome:
     """Run each command in order; stop at first failure."""
-    blocked = protected_runtime_target(cwd)
+    blocked = protected_runtime_cwd(cwd)
     if blocked:
         raise VerificationError(blocked)
     env = gate_env(cwd, env_extra)
@@ -208,7 +208,7 @@ async def run_verification(
         argv = shlex.split(command)
         if not argv:
             continue
-        blocked = protected_runtime_executable(argv[0])
+        blocked = protected_runtime_executable(argv[0], cwd=cwd, path=env.get("PATH"))
         if blocked:
             raise VerificationError(blocked)
         start = time.monotonic()

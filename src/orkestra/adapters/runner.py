@@ -26,7 +26,7 @@ from orkestra.schemas.agent import (
     ResultStatus,
 )
 from orkestra.verify.runner import gate_env, subprocess_env
-from orkestra.kernel.parallel_isolation import protected_runtime_executable, protected_runtime_target
+from orkestra.kernel.parallel_isolation import protected_runtime_cwd, protected_runtime_executable
 
 if TYPE_CHECKING:
     from orkestra.adapters.base import InvocationSpec, StreamParser
@@ -99,8 +99,9 @@ async def run_invocation(
 ) -> AgentResult:
     """Run one adapter invocation to completion, timeout, or cancellation."""
     start = time.monotonic()
-    blocked = protected_runtime_target(spec.cwd)
-    blocked = blocked or protected_runtime_executable(spec.argv[0] if spec.argv else None)
+    child_env = gate_env(Path(spec.cwd), spec.env_extra)
+    blocked = protected_runtime_cwd(spec.cwd)
+    blocked = blocked or protected_runtime_executable(spec.argv[0] if spec.argv else None, cwd=spec.cwd, path=child_env.get("PATH"))
     if blocked:
         return AgentResult(status=ResultStatus.ERROR, error_kind=ErrorKind.POLICY, error_detail=blocked)
     transcript_fd: int | None = None
@@ -121,7 +122,7 @@ async def run_invocation(
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=gate_env(Path(spec.cwd), spec.env_extra),
+            env=child_env,
             start_new_session=True,
             limit=_MAX_LINE_BYTES,
         )
@@ -247,6 +248,11 @@ async def run_capture(
     argv: list[str], timeout_s: float = 15.0, cwd: str | None = None
 ) -> tuple[int | None, str, str]:
     """Small helper for detection/version probes: run and capture output."""
+    child_env = subprocess_env()
+    blocked = protected_runtime_cwd(cwd)
+    blocked = blocked or protected_runtime_executable(argv[0] if argv else None, cwd=cwd, path=child_env.get("PATH"))
+    if blocked:
+        raise PermissionError(blocked)
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -254,7 +260,7 @@ async def run_capture(
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=subprocess_env(),
+            env=child_env,
             start_new_session=True,
         )
     except FileNotFoundError:
