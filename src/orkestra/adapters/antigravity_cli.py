@@ -34,6 +34,9 @@ from orkestra.schemas.agent import (
 )
 from orkestra.schemas.task import TaskBrief
 
+_RATE_LIMIT_MARKERS = ("rate limit", "quota exceeded", "quota exhausted", "resource_exhausted")
+_AUTH_MARKERS = ("not authenticated", "authentication failed", "please sign in", "please log in")
+
 
 class AntigravityParser(StreamParser):
     def __init__(self, expect_structured: bool) -> None:
@@ -129,6 +132,19 @@ class AntigravityParser(StreamParser):
                     "if this command is intended to run without approval",
                     final_text=effective_text, exit_code=exit_code, duration_s=duration_s,
                 )
+            error_kind = ErrorKind.NONE
+            error_detail = ""
+            if not ok:
+                diagnostics = f"{stderr}\n{self.final.get('error') or ''}".lower()
+                # The response is model prose, so only rate-limit wording is matched there.
+                everything = f"{diagnostics}\n{effective_text.lower()}"
+                if any(m in everything for m in _RATE_LIMIT_MARKERS):
+                    error_kind = ErrorKind.RATE_LIMIT
+                elif any(m in diagnostics for m in _AUTH_MARKERS):
+                    error_kind = ErrorKind.AUTH
+                else:
+                    error_kind = ErrorKind.UNKNOWN
+                error_detail = f"status={status}"
             structured = extract_json_object(effective_text) if self.expect_structured else None
             if ok and self.expect_structured and structured is None:
                 return AgentResult(
@@ -147,8 +163,8 @@ class AntigravityParser(StreamParser):
                 )
             return AgentResult(
                 status=ResultStatus.OK if ok else ResultStatus.ERROR,
-                error_kind=ErrorKind.NONE if ok else ErrorKind.UNKNOWN,
-                error_detail="" if ok else f"status={status}",
+                error_kind=error_kind,
+                error_detail=error_detail,
                 final_text=effective_text,
                 structured=structured,
                 session=(
