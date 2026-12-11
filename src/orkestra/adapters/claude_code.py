@@ -225,7 +225,9 @@ class ClaudeCodeAdapter(AgentAdapter):
             "--setting-sources",
             "user",
         ]
-        if self.autonomy == "unsafe-full":
+        if brief.kind.value in ("research", "plan", "review"):
+            argv += ["--permission-mode", "plan", "--tools", "Read,Glob,Grep"]
+        elif self.autonomy == "unsafe-full":
             argv += ["--permission-mode", "bypassPermissions"]
         else:
             argv += ["--permission-mode", "acceptEdits"]
