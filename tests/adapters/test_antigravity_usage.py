@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from orkestra.adapters.antigravity_cli import AntigravityParser
+from orkestra.adapters.antigravity_cli import AntigravityCliAdapter, AntigravityParser
+from orkestra.schemas.agent import ErrorKind
+from orkestra.schemas.task import TaskBrief, TaskKind
 
 
 def _result(usage: object = ...):
@@ -74,3 +76,49 @@ def test_non_dict_usage_is_unknown(usage_data: object) -> None:
     assert usage.output_tokens is None
     assert usage.cached_input_tokens is None
     assert usage.total_cost_usd is None
+
+
+@pytest.mark.parametrize(
+    ("stderr", "envelope", "kind"),
+    [
+        ("429 rate limit: quota exceeded", {}, ErrorKind.RATE_LIMIT),
+        ("", {"error": "RESOURCE_EXHAUSTED"}, ErrorKind.RATE_LIMIT),
+        ("please sign in", {}, ErrorKind.AUTH),
+        ("", {"response": "the author could not finish the quota module"}, ErrorKind.UNKNOWN),
+    ],
+)
+def test_failed_envelope_is_classified(
+    stderr: str, envelope: dict[str, object], kind: ErrorKind
+) -> None:
+    parser = AntigravityParser(expect_structured=False)
+    list(parser.feed_line(stderr, is_stderr=True))
+    line = json.dumps({"event": "result", "result": {"status": "ERROR", **envelope}})
+    list(parser.feed_line(line, is_stderr=False))
+    assert parser.result(1, 1.0, "/work").error_kind is kind
+
+
+def _prompt(monkeypatch: pytest.MonkeyPatch, instructions: str) -> str:
+    monkeypatch.delenv("ORKESTRA_AGY_MAX_PROMPT_CHARS", raising=False)
+    brief = TaskBrief(
+        task_id="t", run_id="r", title="t", kind=TaskKind.REVIEW,
+        instructions=instructions, cwd="/work", timeout_s=60,
+    )
+    return AntigravityCliAdapter().build_invocation(brief).argv[2]
+
+
+@pytest.mark.parametrize("follow_up", ["FIX-ME-MARKER", "y" * 15000 + "FIX-ME-MARKER"])
+def test_prompt_cap_keeps_follow_up_context(
+    monkeypatch: pytest.MonkeyPatch, follow_up: str
+) -> None:
+    prompt = _prompt(
+        monkeypatch,
+        "# Task\n" + "x" * 20000 + "\n## Rules\nRULE\n## Follow-up context\n" + follow_up,
+    )
+    assert prompt.startswith("# Task")
+    assert prompt.endswith("FIX-ME-MARKER")
+    assert "[truncated " in prompt
+    assert len(prompt) < 16100
+
+
+def test_short_prompt_is_not_truncated(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _prompt(monkeypatch, "short task") == "short task"

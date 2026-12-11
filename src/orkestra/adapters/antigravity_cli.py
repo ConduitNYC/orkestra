@@ -38,6 +38,18 @@ _RATE_LIMIT_MARKERS = ("rate limit", "quota exceeded", "quota exhausted", "resou
 _AUTH_MARKERS = ("not authenticated", "authentication failed", "please sign in", "please log in")
 
 
+def _cap_prompt(text: str, limit: int) -> str:
+    """Shorten a prompt from the middle so its rules and follow-up context survive."""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    rules = text.find("\n## Rules\n")
+    keep = len(text) - rules if rules >= 0 else limit // 2
+    if keep > limit * 3 // 4:
+        keep = limit // 2
+    marker = f"\n\n[truncated {len(text) - limit} chars to conserve agy quota]\n\n"
+    return text[: limit - keep] + marker + text[len(text) - keep :]
+
+
 class AntigravityParser(StreamParser):
     def __init__(self, expect_structured: bool) -> None:
         self.expect_structured = expect_structured
@@ -269,13 +281,11 @@ class AntigravityCliAdapter(AgentAdapter):
         import os as _os
 
         timeout_arg = f"{max(brief.timeout_s, 60)}s"
-        max_chars = int(_os.environ.get("ORKESTRA_AGY_MAX_PROMPT_CHARS", "16000"))
-        instructions = brief.instructions
-        if max_chars > 0 and len(instructions) > max_chars:
-            instructions = (
-                instructions[:max_chars]
-                + f"\n\n[truncated {len(brief.instructions) - max_chars} chars to conserve agy quota]"
-            )
+        try:
+            max_chars = int(_os.environ.get("ORKESTRA_AGY_MAX_PROMPT_CHARS", "16000"))
+        except ValueError:
+            max_chars = 16000
+        instructions = _cap_prompt(brief.instructions, max_chars)
         if brief.json_schema is not None:
             # No native schema flag: embed the schema in the prompt and rely
             # on extract_json_object + kernel-side validation/retries.
