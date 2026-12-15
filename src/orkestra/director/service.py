@@ -20,7 +20,7 @@ from orkestra.director import prompts
 from orkestra.director.heuristic import heuristic_analysis, heuristic_plan
 from orkestra.errors import DirectorError
 from orkestra.kernel.dag import TaskDag
-from orkestra.schemas.agent import Usage
+from orkestra.schemas.agent import ErrorKind, Usage
 from orkestra.schemas.common import TaskKind
 from orkestra.schemas.director import (
     DirectorAnalysis,
@@ -94,6 +94,11 @@ class DirectorService:
                 self.usage_sink(self.director_name, result.usage)
             if not result.ok:
                 last_error = f"{result.error_kind.value}: {result.error_detail[:300]}"
+                if result.error_kind in {
+                    ErrorKind.AUTH, ErrorKind.UNAVAILABLE, ErrorKind.RATE_LIMIT, ErrorKind.POLICY,
+                }:
+                    msg = f"director {self.director_name!r} failed {task_id} ({last_error}); not retrying"
+                    raise DirectorError(msg)
                 continue
             payload = result.structured
             if payload is None:

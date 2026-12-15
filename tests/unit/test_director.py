@@ -7,14 +7,16 @@ from pathlib import Path
 import pytest
 
 from orkestra.capabilities.matrix import build_matrix
+from orkestra.director import service as director_service
 from orkestra.director.heuristic import heuristic_analysis, heuristic_plan
 from orkestra.director.service import DirectorService
 from orkestra.errors import DirectorError
 from orkestra.policy import PolicyEngine
 from orkestra.schemas.capability import CapabilityObservation
+from orkestra.schemas.agent import AgentResult, ErrorKind, ResultStatus
 from orkestra.schemas.common import TaskKind
 from orkestra.schemas.config import PolicyConfig
-from orkestra.schemas.director import DirectorPlan, PlannedTask
+from orkestra.schemas.director import DirectorAnalysis, DirectorPlan, PlannedTask
 from orkestra.schemas.task import Assignment, TaskSpec
 
 AGENTS = ["claude", "codex", "anti"]
@@ -109,3 +111,39 @@ class TestPlanValidation:
         tasks = [planned(f"t{i}", "claude", "codex") for i in range(26)]
         with pytest.raises(DirectorError, match="limit"):
             service().validate_plan(DirectorPlan(tasks=tasks), AGENTS)
+
+def _online_service() -> DirectorService:
+    from orkestra.adapters.fake import FakeAdapter
+    return DirectorService("fake", FakeAdapter(), PolicyEngine(PolicyConfig(), AGENTS), Path.cwd())
+
+
+@pytest.mark.parametrize("error_kind", [ErrorKind.AUTH, ErrorKind.UNAVAILABLE, ErrorKind.RATE_LIMIT, ErrorKind.POLICY])
+async def test_director_does_not_retry_nonrecoverable_errors(monkeypatch: pytest.MonkeyPatch, error_kind: ErrorKind) -> None:
+    calls = 0
+    async def fake_run_invocation(*_args: object, **_kwargs: object) -> AgentResult:
+        nonlocal calls
+        calls += 1
+        return AgentResult(status=ResultStatus.ERROR, error_kind=error_kind, error_detail="terminal failure")
+    monkeypatch.setattr(director_service, "run_invocation", fake_run_invocation)
+    with pytest.raises(DirectorError, match="not retrying"):
+        await _online_service()._ask("prompt", DirectorAnalysis, "test")
+    assert calls == 1
+
+
+@pytest.mark.parametrize("first_result", [
+    AgentResult(status=ResultStatus.ERROR, error_kind=ErrorKind.INVALID_OUTPUT, error_detail="malformed response"),
+    AgentResult(status=ResultStatus.OK, structured={"summary": 12}),
+], ids=["invalid-output", "schema-error"])
+async def test_director_retries_recoverable_response_errors(monkeypatch: pytest.MonkeyPatch, first_result: AgentResult) -> None:
+    results = iter([first_result, AgentResult(status=ResultStatus.OK, structured={"summary": "valid", "capability_demands": {}})])
+    calls = 0
+    async def fake_run_invocation(*_args: object, **_kwargs: object) -> AgentResult:
+        nonlocal calls
+        calls += 1
+        return next(results)
+    monkeypatch.setattr(director_service, "run_invocation", fake_run_invocation)
+    svc = _online_service()
+    svc.max_retries = 1
+    result = await svc._ask("prompt", DirectorAnalysis, "test")
+    assert result.summary == "valid"
+    assert calls == 2
